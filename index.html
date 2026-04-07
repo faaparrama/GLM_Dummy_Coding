@@ -1,0 +1,561 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ANOVA as Regression: Dummy Coding Explorer</title>
+  <link
+    href="https://fonts.googleapis.com/css2?family=Source+Serif+4:opsz,wght@8..60,400;8..60,700&family=DM+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600;700&display=swap"
+    rel="stylesheet" />
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.9/babel.min.js"></script>
+  <style>
+    * {
+      margin: 0;
+      padding: 0;
+      box-sizing: border-box;
+    }
+
+    body {
+      background: #f1f5f9;
+    }
+  </style>
+</head>
+
+<body>
+  <div id="root"></div>
+  <script type="text/babel">
+    const { useState, useMemo, useCallback } = React;
+
+    const mean = (arr) => arr.reduce((s, v) => s + v, 0) / arr.length;
+    const ss = (arr, m) => arr.reduce((s, v) => s + (v - m) ** 2, 0);
+
+    function runANOVA(groups) {
+      const allVals = groups.flatMap((g) => g.values);
+      const grandMean = mean(allVals);
+      const N = allVals.length;
+      const k = groups.length;
+      const groupMeans = groups.map((g) => mean(g.values));
+      const SSB = groups.reduce((s, g, i) => s + g.values.length * (groupMeans[i] - grandMean) ** 2, 0);
+      const SSW = groups.reduce((s, g, i) => s + ss(g.values, groupMeans[i]), 0);
+      const SST = ss(allVals, grandMean);
+      const dfB = k - 1;
+      const dfW = N - k;
+      const MSB = SSB / dfB;
+      const MSW = SSW / dfW;
+      const F = MSW === 0 ? Infinity : MSB / MSW;
+      const R2 = SST === 0 ? 0 : SSB / SST;
+      return { grandMean, groupMeans, SSB, SSW, SST, dfB, dfW, MSB, MSW, F, R2, N, k };
+    }
+
+    function getDummyCodes(numGroups, refIndex) {
+      const codes = [];
+      for (let g = 0; g < numGroups; g++) {
+        const row = [];
+        for (let j = 0; j < numGroups; j++) {
+          if (j === refIndex) continue;
+          row.push(g === j ? 1 : 0);
+        }
+        codes.push(row);
+      }
+      return codes;
+    }
+
+    function getCoefficients(groupMeans, refIndex) {
+      const b0 = groupMeans[refIndex];
+      const betas = [];
+      for (let j = 0; j < groupMeans.length; j++) {
+        if (j === refIndex) continue;
+        betas.push(groupMeans[j] - b0);
+      }
+      return { b0, betas };
+    }
+
+    const DEFAULT_GROUPS = [
+      { name: "Control", values: [4, 5, 6, 5, 4] },
+      { name: "Treatment A", values: [7, 8, 9, 8, 7] },
+      { name: "Treatment B", values: [6, 7, 6, 7, 8] },
+    ];
+
+    const COLORS = [
+      { bg: "#e8f0fe", fg: "#1a56db", dot: "#3b82f6" },
+      { bg: "#fef3e2", fg: "#c2690e", dot: "#f59e0b" },
+      { bg: "#e8fbe8", fg: "#15803d", dot: "#22c55e" },
+      { bg: "#fce8f0", fg: "#be185d", dot: "#ec4899" },
+      { bg: "#f3e8ff", fg: "#7c3aed", dot: "#a78bfa" },
+    ];
+
+    const FONT = '"Source Serif 4", Georgia, serif';
+    const MONO = '"JetBrains Mono", "Fira Code", Consolas, monospace';
+    const SANS = '"DM Sans", "Helvetica Neue", sans-serif';
+
+    const Tag = ({ children, color, active, onClick }) => (
+      <button onClick={onClick} style={{
+        fontFamily: SANS, fontSize: 13, fontWeight: 600,
+        background: active ? color.fg : color.bg,
+        color: active ? "#fff" : color.fg,
+        border: `2px solid ${color.fg}`,
+        borderRadius: 6, padding: "4px 12px", cursor: "pointer",
+        transition: "all 0.2s",
+      }}>{children}</button>
+    );
+
+    const Card = ({ title, children, style }) => (
+      <div style={{
+        background: "#fff", borderRadius: 10,
+        border: "1px solid #e2e8f0",
+        boxShadow: "0 1px 3px rgba(0,0,0,0.06)",
+        overflow: "hidden", ...style,
+      }}>
+        {title && (
+          <div style={{
+            fontFamily: SANS, fontSize: 13, fontWeight: 700,
+            textTransform: "uppercase", letterSpacing: 1.2,
+            padding: "10px 16px", background: "#f8fafc",
+            borderBottom: "1px solid #e2e8f0", color: "#475569",
+          }}>{title}</div>
+        )}
+        <div style={{ padding: 16 }}>{children}</div>
+      </div>
+    );
+
+    const Num = ({ children, color }) => (
+      <span style={{ fontFamily: MONO, fontWeight: 700, color: color || "#1e293b" }}>
+        {typeof children === "number" ? children.toFixed(2) : children}
+      </span>
+    );
+
+    function App() {
+      const [groups, setGroups] = useState(DEFAULT_GROUPS);
+      const [refIndex, setRefIndex] = useState(0);
+      const [highlightGroup, setHighlightGroup] = useState(null);
+      const [step, setStep] = useState(0);
+
+      const numGroups = groups.length;
+      const anova = useMemo(() => runANOVA(groups), [groups]);
+      const dummyCodes = useMemo(() => getDummyCodes(numGroups, refIndex), [numGroups, refIndex]);
+      const coefs = useMemo(() => getCoefficients(anova.groupMeans, refIndex), [anova.groupMeans, refIndex]);
+
+      const nonRefIndices = useMemo(() => {
+        const arr = [];
+        for (let j = 0; j < numGroups; j++) if (j !== refIndex) arr.push(j);
+        return arr;
+      }, [numGroups, refIndex]);
+
+      const randomize = useCallback(() => {
+        setGroups((prev) =>
+          prev.map((g) => ({
+            ...g,
+            values: g.values.map(() => Math.round(Math.random() * 8 + 2)),
+          }))
+        );
+      }, []);
+
+      const addGroup = useCallback(() => {
+        if (numGroups >= 5) return;
+        const names = ["Control", "Treatment A", "Treatment B", "Treatment C", "Treatment D"];
+        setGroups((p) => [...p, { name: names[p.length], values: [5, 6, 5, 6, 5] }]);
+      }, [numGroups]);
+
+      const removeGroup = useCallback(() => {
+        if (numGroups <= 2) return;
+        setGroups((p) => p.slice(0, -1));
+        setRefIndex((r) => Math.min(r, numGroups - 2));
+      }, [numGroups]);
+
+      const updateValue = useCallback((gi, vi, val) => {
+        setGroups((prev) => prev.map((g, i) =>
+          i === gi ? { ...g, values: g.values.map((v, j) => (j === vi ? val : v)) } : g
+        ));
+      }, []);
+
+      const stepTitles = [
+        "All Panels",
+        "Step 1: Raw Data & Group Means",
+        "Step 2: Assign Dummy Codes",
+        "Step 3: Design Matrix",
+        "Step 4: Regression Coefficients = Group Differences",
+        "Step 5: ANOVA Table — What Stays the Same?",
+      ];
+
+      const show = (panel) => step === 0 || step === panel;
+
+      const thStyle = {
+        fontFamily: SANS, fontSize: 12, fontWeight: 700,
+        textTransform: "uppercase", letterSpacing: 0.8,
+        padding: "8px 12px", textAlign: "left",
+        borderBottom: "2px solid #e2e8f0", color: "#475569",
+      };
+      const tdStyle = { padding: "6px 12px", borderBottom: "1px solid #f1f5f9" };
+      const btnStyle = {
+        fontFamily: SANS, fontSize: 13, fontWeight: 600,
+        background: "#f1f5f9", color: "#475569",
+        border: "1px solid #cbd5e1", borderRadius: 6,
+        padding: "6px 14px", cursor: "pointer",
+      };
+
+      return (
+        <div style={{ fontFamily: FONT, background: "#f1f5f9", minHeight: "100vh", color: "#1e293b", lineHeight: 1.55 }}>
+
+          <div style={{
+            background: "linear-gradient(135deg, #0f172a 0%, #1e3a5f 100%)",
+            color: "#fff", padding: "28px 24px 20px",
+          }}>
+            <h1 style={{ fontFamily: FONT, fontSize: 26, fontWeight: 700, margin: 0 }}>
+              ANOVA as Regression: Dummy Coding Explorer
+            </h1>
+            <h1 style={{ fontFamily: FONT, fontSize: 15, fontWeight: 700, margin: 0 }}>
+              Developed by: Andy Parra-Martinez, Ph.D.
+            </h1>
+            <p style={{ fontFamily: SANS, fontSize: 14, opacity: 0.7, margin: "6px 0 0" }}>
+              This app will help you navigate how categorical group comparisons become regression coefficients through dummy coding
+            </p>
+          </div>
+
+          <div style={{
+            display: "flex", gap: 6, padding: "12px 24px", flexWrap: "wrap",
+            background: "#fff", borderBottom: "1px solid #e2e8f0",
+          }}>
+            {stepTitles.map((t, i) => (
+              <button key={i} onClick={() => setStep(i)} style={{
+                fontFamily: SANS, fontSize: 12, fontWeight: step === i ? 700 : 500,
+                background: step === i ? "#0f172a" : "#f1f5f9",
+                color: step === i ? "#fff" : "#475569",
+                border: "none", borderRadius: 5, padding: "5px 12px", cursor: "pointer",
+              }}>{i === 0 ? "Show All" : `Step ${i}`}</button>
+            ))}
+          </div>
+
+          {step > 0 && (
+            <div style={{
+              margin: "12px 24px 0", padding: "12px 16px",
+              background: "#fffbeb", border: "1px solid #fcd34d",
+              borderRadius: 8, fontFamily: SANS, fontSize: 14,
+            }}>
+              <strong>{stepTitles[step]}</strong>
+              {step === 1 && <p style={{ margin: "6px 0 0" }}>Start with your raw data. Notice each group has a mean — these are the values the regression will predict.</p>}
+              {step === 2 && <p style={{ margin: "6px 0 0" }}>Choose a reference group. Every other group gets a dummy variable (0 or 1). Try switching the reference group — the codes change but the data doesn't!</p>}
+              {step === 3 && <p style={{ margin: "6px 0 0" }}>The design matrix shows every observation's dummy codes. This is the X matrix in Ŷ = Xb. Each row is one participant.</p>}
+              {step === 4 && <p style={{ margin: "6px 0 0" }}>b₀ is the reference group mean. Each bₖ is the <em>difference</em> between group k's mean and the reference. Click a group to see the substitution.</p>}
+              {step === 5 && <p style={{ margin: "6px 0 0" }}>Switch the reference group and watch: coefficients change, but SS, F, and R² stay <strong>identical</strong>. The coding is arbitrary — the omnibus test doesn't care.</p>}
+            </div>
+          )}
+
+          <div style={{ padding: 24, display: "flex", flexDirection: "column", gap: 16 }}>
+
+            <Card title="Controls">
+              <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center" }}>
+                <button onClick={randomize} style={btnStyle}>Randomize Data</button>
+                <button onClick={addGroup} disabled={numGroups >= 5} style={btnStyle}>+ Group</button>
+                <button onClick={removeGroup} disabled={numGroups <= 2} style={btnStyle}>− Group</button>
+                <span style={{ fontFamily: SANS, fontSize: 13, color: "#64748b", marginLeft: 8 }}>
+                  Reference group:
+                </span>
+                {groups.map((g, i) => (
+                  <Tag key={i} color={COLORS[i]} active={i === refIndex} onClick={() => setRefIndex(i)}>
+                    {g.name}
+                  </Tag>
+                ))}
+              </div>
+            </Card>
+
+            {show(1) && (
+              <Card title="① Raw Data & Group Means">
+                <div style={{ display: "flex", gap: 20, flexWrap: "wrap" }}>
+                  {groups.map((g, gi) => (
+                    <div key={gi} style={{
+                      background: COLORS[gi].bg, borderRadius: 8, padding: 12,
+                      border: `2px solid ${gi === refIndex ? COLORS[gi].fg : "transparent"}`,
+                      minWidth: 120,
+                    }}>
+                      <div style={{ fontFamily: SANS, fontWeight: 700, fontSize: 13, color: COLORS[gi].fg, marginBottom: 6 }}>
+                        {g.name} {gi === refIndex && "(REF)"}
+                      </div>
+                      {g.values.map((v, vi) => (
+                        <input key={vi} type="number" value={v}
+                          onChange={(e) => updateValue(gi, vi, Number(e.target.value) || 0)}
+                          style={{
+                            display: "block", width: 60, margin: "3px 0",
+                            fontFamily: MONO, fontSize: 14, padding: "3px 6px",
+                            border: "1px solid #cbd5e1", borderRadius: 4, background: "#fff",
+                          }}
+                        />
+                      ))}
+                      <div style={{ marginTop: 8, fontFamily: MONO, fontSize: 13, fontWeight: 700, color: COLORS[gi].fg }}>
+                        x̄ = {anova.groupMeans[gi].toFixed(2)}
+                      </div>
+                    </div>
+                  ))}
+                  <div style={{ alignSelf: "center", fontFamily: SANS, fontSize: 14, color: "#64748b" }}>
+                    Grand Mean = <Num>{anova.grandMean}</Num>
+                  </div>
+                </div>
+              </Card>
+            )}
+
+            {show(2) && (
+              <Card title="② Dummy Code Assignment">
+                <p style={{ fontFamily: SANS, fontSize: 13, color: "#64748b", margin: "0 0 10px" }}>
+                  Each non-reference group gets one dummy variable coded 1; the reference group is all 0s.
+                </p>
+                <table style={{ borderCollapse: "collapse", fontFamily: MONO, fontSize: 14 }}>
+                  <thead>
+                    <tr>
+                      <th style={thStyle}>Group</th>
+                      {nonRefIndices.map((ni, ci) => (
+                        <th key={ci} style={thStyle}>D{ci + 1} ({groups[ni].name})</th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {groups.map((g, gi) => (
+                      <tr key={gi}
+                        onMouseEnter={() => setHighlightGroup(gi)}
+                        onMouseLeave={() => setHighlightGroup(null)}
+                        style={{
+                          background: highlightGroup === gi ? COLORS[gi].bg : gi % 2 === 0 ? "#f8fafc" : "#fff",
+                          transition: "background 0.15s",
+                        }}
+                      >
+                        <td style={{ ...tdStyle, fontWeight: 700, color: COLORS[gi].fg }}>
+                          {g.name} {gi === refIndex && "★"}
+                        </td>
+                        {dummyCodes[gi].map((c, ci) => (
+                          <td key={ci} style={{
+                            ...tdStyle, textAlign: "center",
+                            fontWeight: c === 1 ? 800 : 400,
+                            color: c === 1 ? COLORS[nonRefIndices[ci]].fg : "#94a3b8",
+                            fontSize: c === 1 ? 16 : 14,
+                          }}>{c}</td>
+                        ))}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </Card>
+            )}
+
+            {show(3) && (
+              <Card title="③ Design Matrix (X)">
+                <p style={{ fontFamily: SANS, fontSize: 13, color: "#64748b", margin: "0 0 10px" }}>
+                  Each row = one observation. The intercept column (1) is implicit. This is the X in Ŷ = Xb.
+                </p>
+                <div style={{ overflowX: "auto" }}>
+                  <table style={{ borderCollapse: "collapse", fontFamily: MONO, fontSize: 13 }}>
+                    <thead>
+                      <tr>
+                        <th style={thStyle}>Obs</th>
+                        <th style={thStyle}>Y</th>
+                        <th style={thStyle}>Group</th>
+                        <th style={{ ...thStyle, background: "#f0fdf4" }}>1 (intercept)</th>
+                        {nonRefIndices.map((ni, ci) => (
+                          <th key={ci} style={thStyle}>D{ci + 1}</th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {groups.flatMap((g, gi) =>
+                        g.values.map((v, vi) => {
+                          const obsNum = groups.slice(0, gi).reduce((s, g2) => s + g2.values.length, 0) + vi + 1;
+                          return (
+                            <tr key={`${gi}-${vi}`} style={{
+                              background: highlightGroup === gi ? COLORS[gi].bg : obsNum % 2 === 0 ? "#f8fafc" : "#fff",
+                            }}>
+                              <td style={{ ...tdStyle, color: "#94a3b8" }}>{obsNum}</td>
+                              <td style={{ ...tdStyle, fontWeight: 600 }}>{v}</td>
+                              <td style={{ ...tdStyle, color: COLORS[gi].fg, fontWeight: 600 }}>{g.name}</td>
+                              <td style={{ ...tdStyle, textAlign: "center", background: "#f0fdf4" }}>1</td>
+                              {dummyCodes[gi].map((c, ci) => (
+                                <td key={ci} style={{
+                                  ...tdStyle, textAlign: "center",
+                                  fontWeight: c === 1 ? 800 : 400,
+                                  color: c === 1 ? COLORS[nonRefIndices[ci]].fg : "#cbd5e1",
+                                }}>{c}</td>
+                              ))}
+                            </tr>
+                          );
+                        })
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </Card>
+            )}
+
+            {show(4) && (
+              <Card title="④ Regression Equation ↔ Group Means">
+                <div style={{ fontFamily: MONO, fontSize: 15, margin: "0 0 14px", lineHeight: 2 }}>
+                  <span>Ŷ = </span>
+                  <span style={{
+                    background: COLORS[refIndex].bg, padding: "2px 8px", borderRadius: 4,
+                    border: `1px solid ${COLORS[refIndex].fg}`, fontWeight: 700,
+                  }}>{coefs.b0.toFixed(2)}</span>
+                  {coefs.betas.map((b, i) => (
+                    <span key={i}>
+                      {" "}{b >= 0 ? "+" : "−"}{" "}
+                      <span style={{
+                        background: COLORS[nonRefIndices[i]].bg, padding: "2px 8px", borderRadius: 4,
+                        border: `1px solid ${COLORS[nonRefIndices[i]].fg}`, fontWeight: 700,
+                      }}>{Math.abs(b).toFixed(2)}</span>
+                      ·D{i + 1}
+                    </span>
+                  ))}
+                </div>
+
+                <div style={{ display: "flex", gap: 12, flexWrap: "wrap", margin: "0 0 14px" }}>
+                  {groups.map((g, gi) => (
+                    <button key={gi}
+                      onMouseEnter={() => setHighlightGroup(gi)}
+                      onMouseLeave={() => setHighlightGroup(null)}
+                      style={{
+                        fontFamily: SANS, fontSize: 13, cursor: "pointer",
+                        background: highlightGroup === gi ? COLORS[gi].fg : COLORS[gi].bg,
+                        color: highlightGroup === gi ? "#fff" : COLORS[gi].fg,
+                        border: `2px solid ${COLORS[gi].fg}`,
+                        borderRadius: 8, padding: "10px 14px", transition: "all 0.2s",
+                        textAlign: "left",
+                      }}
+                    >
+                      <div style={{ fontWeight: 700 }}>{g.name}</div>
+                      <div style={{ fontFamily: MONO, marginTop: 4 }}>
+                        Ŷ = {coefs.b0.toFixed(2)}
+                        {dummyCodes[gi].map((c, ci) => (
+                          <span key={ci}>
+                            {" "}{coefs.betas[ci] >= 0 ? "+" : "−"} {Math.abs(coefs.betas[ci]).toFixed(2)}×
+                            <strong>{c}</strong>
+                          </span>
+                        ))}
+                        {" "}= <strong>{anova.groupMeans[gi].toFixed(2)}</strong>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+
+                <div style={{ fontFamily: SANS, fontSize: 13, color: "#64748b" }}>
+                  <strong>b₀</strong> = reference group mean ({groups[refIndex].name} = {coefs.b0.toFixed(2)}).{" "}
+                  Each <strong>bₖ</strong> = how much group k differs from the reference.
+                </div>
+              </Card>
+            )}
+
+            {show(5) && (
+              <Card title="⑤ ANOVA Table — What Changes, What Doesn't">
+                <table style={{ borderCollapse: "collapse", fontFamily: MONO, fontSize: 14, width: "100%" }}>
+                  <thead>
+                    <tr>
+                      <th style={thStyle}>Source</th>
+                      <th style={thStyle}>SS</th>
+                      <th style={thStyle}>df</th>
+                      <th style={thStyle}>MS</th>
+                      <th style={thStyle}>F</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr style={{ background: "#f0fdf4" }}>
+                      <td style={{ ...tdStyle, fontWeight: 700 }}>Regression (Between)</td>
+                      <td style={tdStyle}><Num color="#15803d">{anova.SSB}</Num></td>
+                      <td style={tdStyle}>{anova.dfB}</td>
+                      <td style={tdStyle}><Num>{anova.MSB}</Num></td>
+                      <td style={tdStyle}><Num color="#dc2626">{anova.F}</Num></td>
+                    </tr>
+                    <tr>
+                      <td style={{ ...tdStyle, fontWeight: 700 }}>Residual (Within)</td>
+                      <td style={tdStyle}><Num>{anova.SSW}</Num></td>
+                      <td style={tdStyle}>{anova.dfW}</td>
+                      <td style={tdStyle}><Num>{anova.MSW}</Num></td>
+                      <td style={tdStyle}>—</td>
+                    </tr>
+                    <tr style={{ background: "#f8fafc" }}>
+                      <td style={{ ...tdStyle, fontWeight: 700 }}>Total</td>
+                      <td style={tdStyle}><Num>{anova.SST}</Num></td>
+                      <td style={tdStyle}>{anova.N - 1}</td>
+                      <td style={tdStyle}>—</td>
+                      <td style={tdStyle}>—</td>
+                    </tr>
+                  </tbody>
+                </table>
+                <div style={{
+                  marginTop: 14, padding: "10px 14px",
+                  background: "#eff6ff", borderRadius: 8, border: "1px solid #bfdbfe",
+                  fontFamily: SANS, fontSize: 13,
+                }}>
+                  <strong>R² = {anova.R2.toFixed(4)}</strong> &nbsp;|&nbsp;
+                  <strong>F({anova.dfB}, {anova.dfW}) = {anova.F.toFixed(4)}</strong>
+                  <br />
+                  <span style={{ color: "#64748b" }}>
+                    ↑ Switch the reference group above — these values stay <strong>identical</strong>. The coefficients change, but the overall model fit does not.
+                  </span>
+                </div>
+              </Card>
+            )}
+
+            {(show(1) || show(4)) && (
+              <Card title="Visual: Group Data with Regression Predictions">
+                <svg viewBox="0 0 600 220" style={{ width: "100%", maxWidth: 600 }}>
+                  <line x1="60" y1="190" x2="580" y2="190" stroke="#cbd5e1" strokeWidth="1" />
+                  <line x1="60" y1="10" x2="60" y2="190" stroke="#cbd5e1" strokeWidth="1" />
+                  {[0, 2, 4, 6, 8, 10].map((v) => {
+                    const y = 190 - (v / 10) * 170;
+                    return (
+                      <g key={v}>
+                        <line x1="55" y1={y} x2="60" y2={y} stroke="#94a3b8" strokeWidth="1" />
+                        <text x="50" y={y + 4} textAnchor="end" fontSize="11" fill="#64748b" fontFamily={MONO}>{v}</text>
+                      </g>
+                    );
+                  })}
+                  {groups.map((g, gi) => {
+                    const cx = 60 + ((gi + 0.5) / numGroups) * 520;
+                    const gm = anova.groupMeans[gi];
+                    const gmY = 190 - (gm / 10) * 170;
+                    return (
+                      <g key={gi}>
+                        {g.values.map((v, vi) => {
+                          const jitter = (vi - (g.values.length - 1) / 2) * 12;
+                          return (
+                            <circle key={vi} cx={cx + jitter} cy={190 - (v / 10) * 170}
+                              r="5" fill={COLORS[gi].dot} opacity="0.6" />
+                          );
+                        })}
+                        <line x1={cx - 30} y1={gmY} x2={cx + 30} y2={gmY}
+                          stroke={COLORS[gi].fg} strokeWidth="3" strokeLinecap="round" />
+                        <text x={cx} y={gmY - 10} textAnchor="middle"
+                          fontSize="12" fontWeight="700" fill={COLORS[gi].fg} fontFamily={MONO}>
+                          {gm.toFixed(2)}
+                        </text>
+                        <text x={cx} y="208" textAnchor="middle"
+                          fontSize="11" fill={COLORS[gi].fg} fontWeight="600" fontFamily={SANS}>
+                          {g.name}{gi === refIndex ? " ★" : ""}
+                        </text>
+                      </g>
+                    );
+                  })}
+                  {(() => {
+                    const gmY = 190 - (anova.grandMean / 10) * 170;
+                    return <line x1="60" y1={gmY} x2="580" y2={gmY} stroke="#94a3b8" strokeWidth="1" strokeDasharray="6 4" />;
+                  })()}
+                </svg>
+              </Card>
+            )}
+
+            {step === 0 && (
+              <div style={{
+                background: "linear-gradient(135deg, #0f172a, #1e3a5f)",
+                color: "#fff", borderRadius: 10, padding: "16px 20px",
+                fontFamily: SANS, fontSize: 14,
+              }}>
+                <strong>Challenge:</strong> Before you switch the reference group, predict —
+                what will b₀ become? Will F change? Try it and check your intuition.
+              </div>
+            )}
+          </div>
+        </div>
+      );
+    }
+
+    ReactDOM.createRoot(document.getElementById("root")).render(<App />);
+  </script>
+</body>
+
+</html>
